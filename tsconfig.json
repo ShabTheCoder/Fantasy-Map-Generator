@@ -3,8 +3,13 @@
     "useDefineForClassFields": true,
     "module": "ESNext",
     "target": "esnext",
+    "baseUrl": ".",
+    "ignoreDeprecations": "5.0",
+    "paths": {
+      "@/*": ["src/*"]
+    },
     "lib": ["ES2023", "DOM", "DOM.Iterable"],
-    "types": ["vite/client"],
+    "types": ["vite/client", "node"],
     "skipLibCheck": true,
     "isolatedModules": true,
 
@@ -21,7 +26,7 @@
     "noUnusedParameters": true,
     "noFallthroughCasesInSwitch": true,
     "noUncheckedSideEffectImports": true
+    // "noUncheckedIndexedAccess": true, // TODO: turn on in the next version
   },
-  "include": ["src"],
-  "exclude": ["src/e2e"]
+  "include": ["src", "tests", "*.ts"]
 }

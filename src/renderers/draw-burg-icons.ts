@@ -1,145 +1,110 @@
-import type { Burg } from "../modules/burgs-generator";
+import { type IconSetId, IconSets } from "@/model/icon-sets";
+import { Icons } from "@/model/icons";
+import type { Burg } from "@/model/political/burgs-generator";
+import { Burgs } from "@/model/political/burgs-generator";
+import { Layers } from "@/renderers/layers";
+import { zoomFontSize } from "@/renderers/viewport/viewport";
+import { ViewportLayers, type ViewportRenderContext } from "@/renderers/viewport/viewport-renderer";
+import type { StylesData } from "@/types/styles";
+import { log } from "@/utils/logger";
+import { rn } from "@/utils/number-utils";
+import { escapeHtml } from "@/utils/string-utils";
 
-declare global {
-  var drawBurgIcons: () => void;
-  var drawBurgIcon: (burg: Burg) => void;
-  var removeBurgIcon: (burgId: number) => void;
+const layer = ViewportLayers.register({ id: "burgIcons", render: reconcileBurgIcons });
+
+/** the icon sets the layer draws with */
+export function getBurgIconSets(): IconSetId[] {
+  const icons = Object.values(styles.burgIcons.groups).flatMap(({ groups }) => [
+    groups.icons.options.icon,
+    groups.anchors.options.icon
+  ]);
+  const referenced = icons.map(icon => icon && IconSets.setForId(icon)).filter(set => !!set);
+  return [...new Set([...Burgs.iconSets.map(set => set.id), ...referenced])];
 }
 
-interface BurgGroup {
-  name: string;
-  order: number;
+export async function drawBurgIcons(): Promise<void> {
+  const sets = getBurgIconSets();
+  if (!Icons.areSettled(sets)) await Icons.loadAll(sets); // settled icons draw at once, within the caller's log group
+
+  log.time("drawBurgIcons");
+  layer.render();
+  log.timeEnd("drawBurgIcons");
 }
 
-const burgIconsRenderer = (): void => {
-  TIME && console.time("drawBurgIcons");
-  createIconGroups();
+type BurgPart =
+  | StylesData["burgIcons"]["groups"][string]["groups"]["icons"]
+  | StylesData["burgIcons"]["groups"][string]["groups"]["anchors"];
 
-  for (const { name } of options.burgs.groups as BurgGroup[]) {
-    const burgsInGroup = pack.burgs.filter(
-      (b) => b.group === name && !b.removed,
-    );
-    if (!burgsInGroup.length) continue;
+type Bounds = ViewportRenderContext["bounds"];
 
-    const iconsGroup = document.querySelector<SVGGElement>(
-      `#burgIcons > g#${name}`,
-    );
-    if (!iconsGroup) continue;
+function reconcileBurgIcons({ root, bounds }: ViewportRenderContext): void {
+  if (!Layers.isOn("burgIcons")) return;
 
-    const icon = iconsGroup.dataset.icon || "#icon-circle";
-    iconsGroup.innerHTML = burgsInGroup
-      .map(
-        (b) =>
-          `<use id="burg${b.i}" data-id="${b.i}" href="${icon}" x="${b.x}" y="${b.y}"></use>`,
-      )
-      .join("");
-
-    const portsInGroup = burgsInGroup.filter((b) => b.port);
-    if (!portsInGroup.length) continue;
-
-    const portGroup = document.querySelector<SVGGElement>(
-      `#anchors > g#${name}`,
-    );
-    if (!portGroup) continue;
-
-    portGroup.innerHTML = portsInGroup
-      .map(
-        (b) =>
-          `<use id="anchor${b.i}" data-id="${b.i}" href="#icon-anchor" x="${b.x}" y="${b.y}"></use>`,
-      )
-      .join("");
+  const burgsByGroup = new Map<string, Burg[]>();
+  for (const burg of pack.burgs) {
+    if (!burg.i || burg.removed || !burg.group) continue;
+    const group = burgsByGroup.get(burg.group);
+    if (group) group.push(burg);
+    else burgsByGroup.set(burg.group, [burg]);
   }
 
-  TIME && console.timeEnd("drawBurgIcons");
-};
+  const container = root.querySelector<SVGGElement>("#burgIcons");
+  if (!container) return;
 
-const drawBurgIconRenderer = (burg: Burg): void => {
-  const iconGroup = burgIcons.select<SVGGElement>(`#${burg.group}`);
-  if (iconGroup.empty()) {
-    drawBurgIcons();
-    return; // redraw all icons if group is missing
+  const stylesByGroup = styles.burgIcons.groups;
+  const fallback = stylesByGroup.town ?? Object.values(stylesByGroup)[0];
+  const markup: string[] = [];
+
+  for (const { name } of [...options.map.burgs.groups].sort((a, b) => a.order - b.order)) {
+    const entry = stylesByGroup[name] ?? fallback;
+    if (!entry) continue;
+    const groupName = escapeHtml(name);
+    const burgs = burgsByGroup.get(name) ?? [];
+    markup.push(`<g data-group="${groupName}">`);
+    markup.push(part("icons", entry.groups.icons, burgs, bounds, false));
+    markup.push(part("anchors", entry.groups.anchors, burgs, bounds, true));
+    markup.push("</g>");
   }
 
-  removeBurgIconRenderer(burg.i!);
-  const icon = iconGroup.attr("data-icon") || "#icon-circle";
-  burgIcons
-    .select(`#${burg.group}`)
-    .append("use")
-    .attr("href", icon)
-    .attr("id", `burg${burg.i}`)
-    .attr("data-id", burg.i!)
-    .attr("x", burg.x)
-    .attr("y", burg.y);
-
-  if (burg.port) {
-    anchors
-      .select(`#${burg.group}`)
-      .append("use")
-      .attr("href", "#icon-anchor")
-      .attr("id", `anchor${burg.i}`)
-      .attr("data-id", burg.i!)
-      .attr("x", burg.x)
-      .attr("y", burg.y);
-  }
-};
-
-const removeBurgIconRenderer = (burgId: number): void => {
-  const existingIcon = document.getElementById(`burg${burgId}`);
-  if (existingIcon) existingIcon.remove();
-
-  const existingAnchor = document.getElementById(`anchor${burgId}`);
-  if (existingAnchor) existingAnchor.remove();
-};
-
-function createIconGroups(): void {
-  // save existing styles and remove all groups
-  document.querySelectorAll("g#burgIcons > g").forEach((group) => {
-    style.burgIcons[group.id] = Array.from(group.attributes).reduce(
-      (acc: { [key: string]: string }, attribute) => {
-        acc[attribute.name] = attribute.value;
-        return acc;
-      },
-      {},
-    );
-    group.remove();
-  });
-
-  document.querySelectorAll("g#anchors > g").forEach((group) => {
-    style.anchors[group.id] = Array.from(group.attributes).reduce(
-      (acc: { [key: string]: string }, attribute) => {
-        acc[attribute.name] = attribute.value;
-        return acc;
-      },
-      {},
-    );
-    group.remove();
-  });
-
-  // create groups for each burg group and apply stored or default style
-  const defaultIconStyle =
-    style.burgIcons.town || Object.values(style.burgIcons)[0] || {};
-  const defaultAnchorStyle =
-    style.anchors.town || Object.values(style.anchors)[0] || {};
-  const sortedGroups = [...(options.burgs.groups as BurgGroup[])].sort(
-    (a, b) => a.order - b.order,
-  );
-  for (const { name } of sortedGroups) {
-    const burgGroup = burgIcons.append("g");
-    const iconStyles = style.burgIcons[name] || defaultIconStyle;
-    Object.entries(iconStyles).forEach(([key, value]) => {
-      burgGroup.attr(key, value);
-    });
-    burgGroup.attr("id", name);
-
-    const anchorGroup = anchors.append("g");
-    const anchorStyles = style.anchors[name] || defaultAnchorStyle;
-    Object.entries(anchorStyles).forEach(([key, value]) => {
-      anchorGroup.attr(key, value);
-    });
-    anchorGroup.attr("id", name);
-  }
+  container.innerHTML = markup.join("");
 }
 
-window.drawBurgIcons = burgIconsRenderer;
-window.drawBurgIcon = drawBurgIconRenderer;
-window.removeBurgIcon = removeBurgIconRenderer;
+/** One part of a burg group — the icons or the anchors — as its own data-group element */
+function part(name: "icons" | "anchors", style: BurgPart, burgs: Burg[], bounds: Bounds, anchors: boolean): string {
+  const id = style.options.icon;
+  const icon = escapeHtml(Icons.href(id));
+  // anchored art stands on the burg by its own frame; any other icon is a 1em box centred on it
+  const [boxX, boxY, boxWidth, boxHeight] = Icons.anchoredBox(id) ?? [-0.5, -0.5, 1, 1];
+  const size = style.options.size ?? 1;
+  const shift = anchors ? (style.options as { dx?: number; dy?: number }) : undefined;
+  const shiftX = shift?.dx ?? 0;
+  const shiftY = shift?.dy ?? 0;
+
+  const attrs: string[] = [];
+  for (const [key, value] of Object.entries(style.attrs)) {
+    if (value !== null && value !== undefined) attrs.push(` ${key}="${escapeHtml(String(value))}"`);
+  }
+  // The box and the shift are in icon em, so they stay true to the icon as the zoom resizes it
+  const [translateX, translateY] = [rn(shiftX + boxX, 4), rn(shiftY + boxY, 4)];
+  if (translateX || translateY) attrs.push(` style="transform: translate(${translateX}em, ${translateY}em)"`);
+
+  // An icon is sized in % of the layer font, so it follows the zoom on the burg icons curve
+  const markup = [`<g data-group="${name}" data-icon="${escapeHtml(id)}"${attrs.join("")} font-size="${size}%">`];
+  const em = (size * zoomFontSize("burgIcons", bounds.scale)) / 100; // the icon em in map units at this zoom
+  // Symbols overflow their viewBox; the tallest burg artwork reaches two em above its anchor.
+  const padding = 2 * (Math.abs(em) + (style.attrs["stroke-width"] ?? 0));
+
+  for (const { i, x, y, port } of burgs) {
+    if (!id || (anchors && !port)) continue;
+    const cx = x + shiftX * em;
+    const cy = y + shiftY * em;
+    if (cx + padding < bounds.x0 || cx - padding > bounds.x1 || cy + padding < bounds.y0 || cy - padding > bounds.y1)
+      continue;
+    markup.push(
+      `<use id="${anchors ? "anchor" : "burg"}${i}" data-id="${i}" href="${icon}" x="${x}" y="${y}" width="${rn(boxWidth, 4)}em" height="${rn(boxHeight, 4)}em"/>`
+    );
+  }
+
+  markup.push("</g>");
+  return markup.join("");
+}

@@ -1,164 +1,149 @@
-import { extent, polygonContains } from "d3";
-import { minmax, rand, rn } from "../utils";
+import type { IconSetId } from "@/model/icon-sets";
+import { Icons } from "@/model/icons";
+import type { ReliefIcon } from "@/model/physical/relief-generator";
+import { Relief } from "@/model/physical/relief-generator";
+import { Layers } from "@/renderers/layers";
+import {
+  type Box,
+  boundsIntersect,
+  Scene,
+  ViewportLayers,
+  type ViewportRenderContext
+} from "@/renderers/viewport/viewport-renderer";
+import { log } from "@/utils/logger";
+import { escapeHtml } from "@/utils/string-utils";
 
-interface ReliefIcon {
-  i: string;
+/** an icon as drawn: `id` is its index in `pack.relief`, the box is the drawn one */
+interface ReliefShape extends Box {
+  id: string;
+  href: string;
   x: number;
   y: number;
-  s: number;
+  size: number;
 }
 
-declare global {
-  var drawReliefIcons: () => void;
-  var terrain: import("d3").Selection<SVGGElement, unknown, null, undefined>;
-  var getPackPolygon: (i: number) => [number, number][];
+const scene = new Scene<ReliefShape>(); // an erased layer has no scene, an empty one still draws
+const layer = ViewportLayers.register({ id: "relief", render: reconcileRelief });
+const rendered = new WeakMap<Element, ReliefShape>();
+let frameId: number | null = null;
+
+/** the icon sets the layer draws with */
+export const getReliefIconSets = (): IconSetId[] =>
+  Relief.requiredIconSets(pack.relief ?? [], styles.relief.options.set);
+
+export async function drawRelief(): Promise<void> {
+  if (!pack.relief?.length) Relief.generate();
+  scene.replace(buildShapes()); // drawn from now: an export meanwhile takes the relief and loads its icons
+  const sets = getReliefIconSets();
+  if (!Icons.areSettled(sets)) await Icons.loadAll(sets); // settled icons draw at once, within the caller's log group
+
+  log.time("drawRelief");
+  layer.render();
+  log.timeEnd("drawRelief");
 }
 
-const reliefIconsRenderer = (): void => {
-  TIME && console.time("drawRelief");
-  terrain.selectAll("*").remove();
-
-  const cells = pack.cells;
-  const density = Number(terrain.attr("density")) || 0.4;
-  const size = 2 * (Number(terrain.attr("size")) || 1);
-  const mod = 0.2 * size; // size modifier
-  const relief: ReliefIcon[] = [];
-
-  for (const i of cells.i) {
-    const height = cells.h[i];
-    if (height < 20) continue; // no icons on water
-    if (cells.r[i]) continue; // no icons on rivers
-    const biome = cells.biome[i];
-    if (height < 50 && biomesData.iconsDensity[biome] === 0) continue; // no icons for this biome
-
-    const polygon = getPackPolygon(i);
-    const [minX, maxX] = extent(polygon, (p) => p[0]) as [number, number];
-    const [minY, maxY] = extent(polygon, (p) => p[1]) as [number, number];
-
-    if (height < 50) placeBiomeIcons();
-    else placeReliefIcons();
-
-    function placeBiomeIcons(): void {
-      const iconsDensity = biomesData.iconsDensity[biome] / 100;
-      const radius = 2 / iconsDensity / density;
-      if (Math.random() > iconsDensity * 10) return;
-
-      for (const [cx, cy] of window.poissonDiscSampler(
-        minX,
-        minY,
-        maxX,
-        maxY,
-        radius,
-      )) {
-        if (!polygonContains(polygon, [cx, cy])) continue;
-        let h = (4 + Math.random()) * size;
-        const icon = getBiomeIcon(i, biomesData.icons[biome]);
-        if (icon === "#relief-grass-1") h *= 1.2;
-        relief.push({
-          i: icon,
-          x: rn(cx - h, 2),
-          y: rn(cy - h, 2),
-          s: rn(h * 2, 2),
-        });
-      }
-    }
-
-    function placeReliefIcons(): void {
-      const radius = 2 / density;
-      const [icon, h] = getReliefIcon(i, height);
-
-      for (const [cx, cy] of window.poissonDiscSampler(
-        minX,
-        minY,
-        maxX,
-        maxY,
-        radius,
-      )) {
-        if (!polygonContains(polygon, [cx, cy])) continue;
-        relief.push({
-          i: icon,
-          x: rn(cx - h, 2),
-          y: rn(cy - h, 2),
-          s: rn(h * 2, 2),
-        });
-      }
-    }
-
-    function getReliefIcon(cellIndex: number, h: number): [string, number] {
-      const temp = grid.cells.temp[pack.cells.g[cellIndex]];
-      const type = h > 70 && temp < 0 ? "mountSnow" : h > 70 ? "mount" : "hill";
-      const iconSize = h > 70 ? (h - 45) * mod : minmax((h - 40) * mod, 3, 6);
-      return [getIcon(type), iconSize];
-    }
-  }
-
-  // sort relief icons by y+size
-  relief.sort((a, b) => a.y + a.s - (b.y + b.s));
-
-  const reliefHTML: string[] = [];
-  for (const r of relief) {
-    reliefHTML.push(
-      `<use href="${r.i}" x="${r.x}" y="${r.y}" width="${r.s}" height="${r.s}"/>`,
-    );
-  }
-  terrain.html(reliefHTML.join(""));
-
-  TIME && console.timeEnd("drawRelief");
-
-  function getBiomeIcon(cellIndex: number, b: string[]): string {
-    let type = b[Math.floor(Math.random() * b.length)];
-    const temp = grid.cells.temp[pack.cells.g[cellIndex]];
-    if (type === "conifer" && temp < 0) type = "coniferSnow";
-    return getIcon(type);
-  }
-
-  function getVariant(type: string): number {
-    switch (type) {
-      case "mount":
-        return rand(2, 7);
-      case "mountSnow":
-        return rand(1, 6);
-      case "hill":
-        return rand(2, 5);
-      case "conifer":
-        return 2;
-      case "coniferSnow":
-        return 1;
-      case "swamp":
-        return rand(2, 3);
-      case "cactus":
-        return rand(1, 3);
-      case "deadTree":
-        return rand(1, 2);
-      default:
-        return 2;
-    }
-  }
-
-  function getOldIcon(type: string): string {
-    switch (type) {
-      case "mountSnow":
-        return "mount";
-      case "vulcan":
-        return "mount";
-      case "coniferSnow":
-        return "conifer";
-      case "cactus":
-        return "dune";
-      case "deadTree":
-        return "dune";
-      default:
-        return type;
-    }
-  }
-
-  function getIcon(type: string): string {
-    const set = terrain.attr("set") || "simple";
-    if (set === "simple") return `#relief-${getOldIcon(type)}-1`;
-    if (set === "colored") return `#relief-${type}-${getVariant(type)}`;
-    if (set === "gray") return `#relief-${type}-${getVariant(type)}-bw`;
-    return `#relief-${getOldIcon(type)}-1`; // simple
-  }
+export const redrawRelief = (): void => {
+  if (frameId !== null) return;
+  frameId = requestAnimationFrame(() => {
+    frameId = null;
+    Layers.draw("relief");
+  });
 };
 
-window.drawReliefIcons = reliefIconsRenderer;
+/** the icon a rendered `<use>` stands for: `data-id` is its index in `pack.relief` as of the last draw */
+export const getReliefIcon = (dataId: string): ReliefIcon | undefined => pack.relief?.[Number(dataId)];
+
+export function removeRelief(): void {
+  scene.invalidate();
+  document.querySelector("#terrain")?.replaceChildren();
+}
+
+function buildShapes(): ReliefShape[] {
+  const { set, size } = styles.relief.options; // size is a render multiplier: the stored size stays as it is
+  const hrefs = new Map<string, string>(); // a map draws a handful of symbols thousands of times
+
+  return (pack.relief ?? []).map((icon, index) => {
+    const drawn = icon.s * size;
+    const shift = (drawn - icon.s) / 2; // scale around the icon's centre, so it stays on its cell point
+    const x = icon.x - shift;
+    const y = icon.y - shift;
+    const symbol = Relief.symbolId(icon, set);
+    let href = hrefs.get(symbol);
+    if (href === undefined) {
+      href = Icons.href(symbol);
+      hrefs.set(symbol, href);
+    }
+    return { id: String(index), href, x, y, size: drawn, x0: x, y0: y, x1: x + drawn, y1: y + drawn };
+  });
+}
+
+/** Keep the icons still in view, add the ones coming into it; the paint order stays the data order */
+function reconcileRelief({ root, bounds }: ViewportRenderContext): void {
+  const terrain = root.querySelectorAll<SVGGElement>("#terrain")[0]; // jsdom's querySelector finds the live id, not the clone's
+  if (!terrain) return;
+  if (!scene.valid || !Layers.isOn("relief")) return void terrain.replaceChildren();
+
+  const shapes = root === document ? scene.values() : buildShapes(); // an export takes the data and style as they are now
+  const visible: ReliefShape[] = [];
+  for (const shape of shapes) {
+    if (boundsIntersect(shape, bounds)) visible.push(shape);
+  }
+  const visibleIds = new Set(visible.map(shape => shape.id));
+
+  const elements = new Map<string, Element>();
+  for (const child of Array.from(terrain.children)) {
+    const id = child.getAttribute("data-id");
+    if (id !== null && visibleIds.has(id)) elements.set(id, child);
+    else child.remove();
+  }
+
+  if (!elements.size) {
+    terrain.innerHTML = getMarkup(visible); // nothing kept: one parse
+    remember(terrain.children, visible);
+    return;
+  }
+
+  // the new icons are parsed in one go; each goes before the next kept one
+  const added = visible.filter(shape => !elements.has(shape.id));
+  const parsed = terrain.ownerDocument.createElementNS(terrain.namespaceURI, "g");
+  parsed.innerHTML = getMarkup(added);
+  const nodes = Array.from(parsed.children);
+  remember(nodes, added);
+
+  let next: ChildNode | null = terrain.firstChild;
+  let n = 0;
+  for (const shape of visible) {
+    const element = elements.get(shape.id);
+    if (!element) {
+      terrain.insertBefore(nodes[n++], next);
+      continue;
+    }
+    if (rendered.get(element) !== shape) update(element, shape); // the data or style changed since it was drawn
+    next = element.nextSibling;
+  }
+}
+
+function getMarkup(shapes: ReliefShape[]): string {
+  return shapes
+    .map(
+      ({ id, href, x, y, size }) =>
+        `<use href="${escapeHtml(href)}" data-id="${id}" x="${x}" y="${y}" width="${size}" height="${size}"/>`
+    )
+    .join("");
+}
+
+function remember(elements: ArrayLike<Element>, shapes: ReliefShape[]): void {
+  for (let i = 0; i < shapes.length; i++) rendered.set(elements[i], shapes[i]);
+}
+
+function update(element: Element, shape: ReliefShape): void {
+  const previous = rendered.get(element);
+  rendered.set(element, shape);
+  const { href, x, y, size } = shape;
+  if (previous?.href === href && previous.x === x && previous.y === y && previous.size === size) return;
+  element.setAttribute("href", href);
+  element.setAttribute("x", String(x));
+  element.setAttribute("y", String(y));
+  element.setAttribute("width", String(size));
+  element.setAttribute("height", String(size));
+}
