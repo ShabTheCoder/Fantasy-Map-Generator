@@ -56,8 +56,8 @@ export class JobManager {
         job.state = "failed";
         job.error = "Generation timed out. Try a smaller map.";
         job.finishedAt = Date.now();
-        this.release(job);
-        void worker.terminate();
+        if (job.worker) void worker.terminate();
+        else this.release(job);
       }, this.timeoutMs);
       job.timeout.unref?.();
 
@@ -65,8 +65,10 @@ export class JobManager {
       worker.on("error", error => this.fail(job, error.message));
       worker.on("exit", code => {
         clearTimeout(job.timeout);
-        if (job.state === "running" && code !== 0) {
-          this.fail(job, "The generation worker stopped unexpectedly");
+        if (job.state === "running") {
+          this.fail(job, code === 0
+            ? "The generation worker exited before returning a result"
+            : "The generation worker stopped unexpectedly");
         }
         this.release(job);
       });
@@ -108,7 +110,7 @@ export class JobManager {
     job.error = String(message).slice(0, 500);
     job.finishedAt = Date.now();
     clearTimeout(job.timeout);
-    this.release(job);
+    if (!job.worker) this.release(job);
   }
 
   release(job) {
@@ -133,8 +135,8 @@ export class JobManager {
     job.finishedAt = Date.now();
     job.result = null;
     clearTimeout(job.timeout);
-    this.release(job);
     if (job.worker) void job.worker.terminate();
+    else this.release(job);
     return true;
   }
 
