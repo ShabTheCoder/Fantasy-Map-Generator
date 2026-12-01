@@ -1,0 +1,20 @@
+services:
+  - type: web
+    name: azgaar-server-generation
+    runtime: node
+    region: singapore
+    plan: free
+    buildCommand: npm ci --include=dev && NETLIFY=true npm run build
+    startCommand: npm start
+    healthCheckPath: /api/health
+    envVars:
+      - key: NODE_VERSION
+        value: 24.22.1
+      - key: NODE_ENV
+        value: production
+      - key: API_TOKEN
+        generateValue: true
+      - key: MAX_GENERATION_POINTS
+        value: "5000"
+      - key: GENERATION_TIMEOUT_MS
+        value: "180000"
