@@ -24,10 +24,7 @@ export class Pipeline<Id extends string = string, TContext = void> {
     this.steps = steps;
   }
 
-  async run(
-    context: TContext,
-    onProgress?: (progress: PipelineProgress<Id>) => void
-  ): Promise<void> {
+  async run(context: TContext, onProgress?: (progress: PipelineProgress<Id>) => void): Promise<void> {
     log.group(this.name);
     log.time(this.name);
     const start = performance.now();
