@@ -31,7 +31,10 @@
     "extract-strings": "node scripts/extract-strings.mjs",
     "lint-locales": "node scripts/lint-locales.mjs",
     "tune-economy": "node scripts/economy-tuner/search.mjs",
-    "prepare": "simple-git-hooks"
+    "prepare": "simple-git-hooks",
+    "start": "node backend/server.mjs",
+    "dev:backend": "node --watch backend/server.mjs",
+    "test:backend": "node --test backend/tests/*.test.mjs"
   },
   "simple-git-hooks": {
     "pre-commit": "npm run lint && node scripts/sync-version.js --stage && node scripts/stamp-assets.js --stage"
